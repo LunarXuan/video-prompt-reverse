@@ -1,31 +1,61 @@
 {
-  "profile_version": "2026-09-04",
+  "profile_version": "2026-11-28",
   "generic": {
+    "display_name": "Generic",
     "native_language": "zh",
+    "recommended_modes": ["t2v", "i2v", "flf2v"],
+    "supports_negative_prompt": true,
     "prompt_style": "time-coded multi-shot natural language",
     "warning": null
   },
-  "veo": {
-    "native_language": "en",
-    "prompt_style": "cinematic prose with native audio cues",
-    "default_seconds": 8,
-    "warning": "Verify the active Veo model version, duration, resolution and reference-input capabilities before execution."
+  "seedance": {
+    "display_name": "Seedance (即梦)",
+    "native_language": "zh",
+    "recommended_modes": ["t2v", "i2v", "flf2v"],
+    "supports_negative_prompt": false,
+    "prompt_style": "structured temporal beats with camera rhythm and optional @asset references",
+    "warning": "Seedance capabilities (duration, resolution, native audio, and @asset reference syntax) vary by version (e.g., 2.0/2.5); verify active parameters before execution."
   },
-  "sora": {
+  "minimax": {
+    "display_name": "MiniMax Hailuo (海螺)",
     "native_language": "en",
-    "prompt_style": "chronological cinematic prose",
-    "allowed_legacy_seconds": [4, 8, 12],
-    "warning": "The official Sora API was marked deprecated with shutdown scheduled for 2026-09-24; re-check availability before execution."
+    "recommended_modes": ["t2v", "i2v"],
+    "supports_negative_prompt": false,
+    "prompt_style": "explicit camera-move choreography and motion-first prose",
+    "warning": "Combine at most 2-3 camera moves per shot and verify active MiniMax Hailuo/H3 endpoint duration and T2V/I2V options before execution."
+  },
+  "veo": {
+    "display_name": "Google Veo",
+    "native_language": "en",
+    "recommended_modes": ["t2v", "i2v", "flf2v"],
+    "supports_negative_prompt": false,
+    "prompt_style": "cinematic prose with first-class native audio cues (dialogue, SFX, ambience)",
+    "default_seconds": 8,
+    "warning": "Verify the active Veo model version, duration, resolution, native-audio toggle, and reference-input capabilities before execution."
   },
   "kling": {
+    "display_name": "Kling (可灵 AI)",
     "native_language": "zh",
-    "prompt_style": "multi-shot storyboard plus consolidated prose",
+    "recommended_modes": ["t2v", "i2v", "flf2v"],
+    "supports_negative_prompt": true,
+    "prompt_style": "multi-shot storyboard blocks plus consolidated prose",
     "warning": "Kling capabilities and request fields vary by exact model version and endpoint; verify before emitting executable parameters."
   },
   "wan": {
+    "display_name": "Wan (通义万相)",
     "native_language": "en",
+    "recommended_modes": ["t2v", "i2v", "flf2v"],
+    "supports_negative_prompt": true,
     "prompt_style": "dynamic action and camera-first prose",
     "max_native_words": 100,
-    "warning": "Record the exact Wan task, checkpoint, resolution, frame count, sampler, steps, guidance, seed and prompt-extension mode."
+    "warning": "Record the exact Wan task, checkpoint, resolution, frame count, sampler, steps, guidance, seed, and prompt-extension mode."
+  },
+  "sora": {
+    "display_name": "OpenAI Sora",
+    "native_language": "en",
+    "recommended_modes": ["t2v", "i2v"],
+    "supports_negative_prompt": false,
+    "prompt_style": "chronological cinematic prose emphasizing physical realism and atmosphere",
+    "warning": "Verify current Sora model/interface availability, allowed durations, and reference-input support before execution."
   }
 }

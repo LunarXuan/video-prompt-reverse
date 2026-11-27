@@ -8,14 +8,14 @@ Use this contract for the internal analysis record. The record is evidence for p
 - Separate observed facts from inferred cinematography.
 - Separate subject motion, camera motion, and editing transitions.
 - Track invariants across shots: subject archetype, silhouette, wardrobe palette, props, screen direction, relative positions, light direction, palette, and material response.
-- For method-only transformation, abstract specific people, brands, logos, dialogue, and story facts while retaining their functional role.
+- For `transfer` or `transform-only` workflows, abstract specific people, brands, logos, dialogue, and story facts while retaining their functional role.
 - Copy dialogue only when the user explicitly requests transcription and the content is appropriate to reproduce. Otherwise record `speech_function`, cadence, emotion, and approximate duration.
 
-## Required JSON shape
+## Required JSON shape (schema_version 1.3; backward-compatible with 1.2)
 
 ```json
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "source": {
     "path": "reference.mp4",
     "sha256": "...",
@@ -27,6 +27,8 @@ Use this contract for the internal analysis record. The record is evidence for p
     "sampling_timestamps": [0.0, 1.5, 3.0, 5.0, 7.8]
   },
   "intent": {
+    "task_mode": "recreate",
+    "generation_mode": "t2v",
     "content_policy": "transform-only",
     "target_models": ["generic"],
     "fidelity": "cinematic"
@@ -100,9 +102,14 @@ Use this contract for the internal analysis record. The record is evidence for p
     "camera_editing": [],
     "rendering": []
   },
+  "chinese_prompt": {
+    "positive": "Optional fluent agent-authored Chinese positive prompt; if omitted, compile_prompt.py synthesizes one cleanly from structured fields.",
+    "positive_i2v": "Optional motion-first Chinese prompt for I2V mode.",
+    "positive_flf2v": "Optional transition-focused Chinese prompt for FLF2V mode."
+  },
   "english_prompt": {
-    "positive": "A complete English positive prompt semantically aligned with the compiled Chinese positive prompt.",
-    "negative": "A complete English negative prompt semantically aligned with all grouped Chinese negative constraints."
+    "positive": "A complete English positive prompt semantically aligned with the Chinese positive prompt.",
+    "negative": "Aligned English negative prompt (may be empty string when all negative_constraints are empty for models without negative inputs)."
   },
   "uncertainties": []
 }
@@ -114,30 +121,26 @@ Use: `镜号 | 时间/时长 | 景别 | 机位/角度 | 焦段/景深 | 构图 |
 
 If a field is not observable, write `无法从视频可靠判断` rather than filling it from convention.
 
-## Visual evidence contract
+## Visual evidence & keyframe handoff contract
 
 `visual_evidence` is the curated display set, not every frame used during analysis. Each item must identify an existing unedited source-extracted image, its exact timestamp, the shot it supports, its evidence role, and concise Chinese and English captions. Use stable IDs such as `E01`, `E02`, and keep chronological order.
 
-Select 4-12 items by default. Cover opening and ending states plus the action, expression, camera, or transition changes that materially support the reverse-engineered prompt. Include at least one item per shot when practical. For long or highly cut videos, a timestamped contact sheet may count as one display item when showing every image individually would overwhelm the response.
+Select 4–12 items by default. Cover opening and ending states plus the action, expression, camera, or transition changes that materially support the reverse-engineered prompt. Include at least one item per shot when practical. For long or highly cut videos, run `probe_video.py --contact-sheet` so a timestamped contact sheet can count as one display item without flooding the response.
 
-Compilation copies selected images into `evidence_frames/`, writes `evidence_gallery.md` and `visual_evidence.json`, and records each image hash in the reproducibility manifest. In the final response, display every curated item inline with an absolute path from the compiled output directory. Put the gallery immediately before the Chinese and English prompt blocks. Do not display generated substitutes or omit a curated image after claiming it as evidence.
+Compilation copies selected images into `evidence_frames/`, writes `evidence_gallery.md` and `visual_evidence.json`, and records each image hash in `reproducibility.json`. In `i2v` or `flf2v` mode, `compile_prompt.py` also exports per-shot clean keyframes into `keyframes/` (`S01_first.jpg`, and `S01_last.jpg` for `flf2v`). When the user wants to restyle or swap the subject of an opening frame before running I2V, hand `keyframes/S01_first.jpg` to `$image-prompt-reverse` and pair the regenerated opening image with the `--mode i2v` motion prompt.
 
 ## Bilingual final-prompt package
 
-First write the Chinese positive prompt in this order:
+Write fluent, generator-ready natural prose (avoid injecting meta-disclaimers like “不复刻具体人物” or empty field labels into the video prompt itself):
 
-1. format, duration, aspect ratio, and overall visual method;
-2. anonymized subject and immutable visual anchors;
-3. environment, depth layers, time, light, palette, and materials;
-4. chronological shot blocks with opening state, action path, expression, camera movement, ending state, and transition;
-5. pacing, effects, environmental sound, and music intent;
-6. continuity requirements.
+- **T2V order**: (1) duration, aspect ratio, overall visual style; (2) subject and immutable visual anchors; (3) environment, depth layers, time, light, palette, and materials; (4) chronological shot blocks with opening state, action path, expression, camera movement, ending state, and transition; (5) pacing, effects, dialogue/SFX/ambience intent; (6) continuity requirements.
+- **I2V / FLF2V order**: Lead directly with motion trajectory, expression/lighting evolution, camera choreography, audio cues, and transition pacing without repeating static appearance already fixed by the reference keyframe(s).
 
-Keep negative constraints out of the positive prompt. Compile the final copy surfaces as exactly two files and two fenced blocks in this exact order:
+Compile the final copy surfaces as exactly two files and two fenced blocks in this exact order:
 
-1. Chinese block/file `prompt_zh.txt`: `中文正面提示词`, then `中文负面提示词`.
-2. English block/file `prompt_en.txt`: `English Positive Prompt`, then `English Negative Prompt`.
+1. Chinese block/file `prompt_zh.txt`: `中文正面提示词` (followed by `中文负面提示词` when negative constraints are present).
+2. English block/file `prompt_en.txt`: `English Positive Prompt` (followed by `English Negative Prompt` when negative constraints are present).
 
-The English pair must be a faithful semantic rendering of the Chinese pair, not a shorter summary. Preserve measurable timing, subject and camera trajectories, audio intent, continuity anchors, and explicit uncertainties. Do not add details unsupported by the evidence. Store the English pair in `english_prompt.positive` and `english_prompt.negative` before validation and compilation. Never split one language's positive and negative prompts across separate copy blocks. Keep Chinese and English in separate blocks.
+For models where `supports_negative_prompt` is `false` (Seedance, MiniMax, Veo, Sora), prefer folding essential stability guards into positive visible outcomes and leaving `negative_constraints` empty unless the user explicitly asks for negative prompts.
 
-Prefer measurable timing and spatial relations over decorative adjectives. Preserve no more detail than the source supports.
+The English pair must be a faithful semantic rendering of the Chinese pair, not a shorter summary. Preserve measurable timing, subject and camera trajectories, audio intent, continuity anchors, and explicit uncertainties. Do not add details unsupported by the evidence.

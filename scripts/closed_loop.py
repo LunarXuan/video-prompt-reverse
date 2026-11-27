@@ -27,7 +27,7 @@ DEFAULT_WEIGHTS = {
     "temporal": 0.16,
     "audio": 0.04,
 }
-SECRET_MARKERS = ("api_key", "apikey", "token", "secret", "authorization", "bearer")
+SECRET_MARKERS = ("api_key", "apikey", "token", "secret", "authorization", "bearer", "password", "passwd")
 
 
 def file_hash(path: Path) -> str:
@@ -57,7 +57,7 @@ def redacted(command: list[str]) -> list[str]:
     result: list[str] = []
     redact_next = False
     for token in command:
-        lowered = token.lower()
+        lowered = token.lower().replace("-", "_")
         if redact_next:
             result.append("<redacted>")
             redact_next = False
@@ -75,13 +75,23 @@ def redacted(command: list[str]) -> list[str]:
 def execute(command: list[str], stdout_path: Path, stderr_path: Path, timeout: float | None) -> tuple[int, float]:
     started = time.monotonic()
     try:
-        completed = subprocess.run(command, text=True, capture_output=True, timeout=timeout, shell=False)
+        completed = subprocess.run(
+            command,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=timeout,
+            shell=False,
+        )
         stdout_path.write_text(completed.stdout, encoding="utf-8")
         stderr_path.write_text(completed.stderr, encoding="utf-8")
         return completed.returncode, time.monotonic() - started
     except subprocess.TimeoutExpired as exc:
-        stdout_path.write_text(exc.stdout or "", encoding="utf-8")
-        stderr_path.write_text((exc.stderr or "") + "\nTIMEOUT\n", encoding="utf-8")
+        out_text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        stdout_path.write_text(out_text, encoding="utf-8")
+        stderr_path.write_text(err_text + "\nTIMEOUT\n", encoding="utf-8")
         return 124, time.monotonic() - started
 
 

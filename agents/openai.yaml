@@ -1,7 +1,7 @@
 interface:
   display_name: "Video Prompt Reverse"
-  short_description: "逐镜头反推视频内容并生成适配主流目标模型的专业成品提示词"
-  default_prompt: "使用 $video-prompt-reverse 进行视频反推提示词，输出逐镜头分镜和目标模型成品提示词。"
+  short_description: "逐镜头反推视频为 T2V/I2V/FLF2V 提示词与证据帧，支持 Seedance/可灵/海螺/Veo/Wan/Sora 及成片定点修词"
+  default_prompt: "使用 $video-prompt-reverse 进行视频反推提示词，生成带时间戳接触表、逐镜头分镜与适配目标模型的成品提示词。"
 
 policy:
   allow_implicit_invocation: true

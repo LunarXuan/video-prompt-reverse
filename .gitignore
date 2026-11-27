@@ -1,0 +1,28 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Local virtual environments
+.venv/
+venv/
+env/
+
+# Working artifacts, extracted frames & test media
+work/
+outputs/
+tmp/
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
