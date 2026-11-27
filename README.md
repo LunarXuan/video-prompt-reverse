@@ -2,7 +2,7 @@
 
 <img src="assets/hero-banner.jpg" alt="Video Prompt Reverse — Reverse-Engineer Reference Videos into Multi-Shot Prompts and Keyframes" width="100%" />
 
-# Video Prompt Reverse
+# Video Prompt Reverse · 视频反推提示词
 
 **把参考视频拆解为逐镜头规格、带时间戳证据帧与适配主流视频模型的成品提示词（支持 T2V / I2V / 首尾帧）**
 
