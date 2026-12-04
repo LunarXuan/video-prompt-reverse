@@ -127,6 +127,8 @@ If a field is not observable, write `无法从视频可靠判断` rather than fi
 
 Select 4–12 items by default. Cover opening and ending states plus the action, expression, camera, or transition changes that materially support the reverse-engineered prompt. Include at least one item per shot when practical. For long or highly cut videos, run `probe_video.py --contact-sheet` so a timestamped contact sheet can count as one display item without flooding the response.
 
+In `shots[].opening_frame` and `shots[].ending_frame`, write a visual description or reference a `visual_evidence` ID for the same shot, such as `E01`. For an evidence ID, the compiler uses the caption in its generated Chinese prompt and the corresponding asset for the slot in I2V or FLF2V. Existing specs can also reference evidence by path. Keep full image paths in `visual_evidence[].path`.
+
 Compilation copies selected images into `evidence_frames/`, writes `evidence_gallery.md` and `visual_evidence.json`, and records each image hash in `reproducibility.json`. In `i2v` or `flf2v` mode, `compile_prompt.py` also exports per-shot clean keyframes into `keyframes/` (`S01_first.jpg`, and `S01_last.jpg` for `flf2v`). When the user wants to restyle or swap the subject of an opening frame before running I2V, hand `keyframes/S01_first.jpg` to `$image-prompt-reverse` and pair the regenerated opening image with the `--mode i2v` motion prompt.
 
 ## Bilingual final-prompt package

@@ -43,6 +43,8 @@ When the user wants to **swap subjects or restyle a video while keeping high vis
 4. Build the structured record per [references/analysis-contract.md](references/analysis-contract.md). Write fluent, generator-ready Chinese prose into `chinese_prompt` (optional but preferred over mechanical stitching) and semantically aligned English prose into `english_prompt`. Never inject meta-disclaimers or empty field labels into the video prompt text. Validate with `scripts/validate_spec.py` before compiling.
 5. Mark uncertain or inferred attributes explicitly. Never fabricate focal length, lighting rigs, off-screen action, or dialogue when evidence does not support them.
 
+The probe follows decoded frame timestamps, including for variable-frame-rate sources. Use the opening and ending timestamps from each shot interval as the first choices for keyframe evidence. The sampler prioritizes those frames within `--max-frames`. For a densely edited clip, raise the limit or probe shorter sections if you need more evidence. For an ambiguous flash, inspect `sampling.scene_candidates` and rerun with `--flash-corr-threshold 1` to review the raw FFmpeg cuts. `--min-shot-duration` is opt-in and defaults to zero.
+
 ## Compile the deliverables
 
 Read [references/model-adapters.md](references/model-adapters.md) only for requested target models (`generic`, `seedance`, `minimax`, `veo`, `kling`, `wan`, `sora`). Run:

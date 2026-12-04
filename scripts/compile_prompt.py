@@ -6,16 +6,193 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
+import re
 import shutil
 import sys
+from dataclasses import dataclass
 from math import gcd
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from validate_spec import GENERATION_MODES, validate
 
 
 TARGETS = ("generic", "seedance", "minimax", "veo", "kling", "wan", "sora")
 MODES = tuple(sorted(GENERATION_MODES))
+_IMAGE_SUFFIX = r"\.(?:jpe?g|png|webp|bmp|tiff?|gif)"
+_WINDOWS_ROOT = re.compile(r"^(?:[a-z]:[/\\]|[/\\]{2}|\\)", re.I)
+_URI_ROOT = r"file://(?:(?:localhost)?/(?:[a-z]:/)?)?"
+_ROOT = rf"(?:{_URI_ROOT}|[a-z]:[/\\]|[/\\]{{2}}|(?:\.{{1,2}}|~[\w.-]*)?[/\\])"
+_NAME = r"[^/\s\\`“”‘’\"'<>（），。；！？、()\[\]{}【】,;:：=|]+"
+_PATH_CHAR = r"[^/\r\n\\`“”‘’\"'<>（），。；！？、()\[\]{}【】,;:：=|]"
+_RELATIVE_IMAGE = rf"(?:{_NAME}[/\\])+{_NAME}{_IMAGE_SUFFIX}"
+_BARE_IMAGE = re.compile(rf"{_NAME}{_IMAGE_SUFFIX}", re.I)
+_FILE_IMAGE = re.compile(rf"{_PATH_CHAR}+{_IMAGE_SUFFIX}", re.I)
+_QUOTE_PAIRS = {"`": "`", '"': '"', "'": "'", "<": ">", "“": "”", "‘": "’"}
+_QUOTED = r"""`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+'|<[^>\r\n]+>|“[^”\r\n]+”|‘[^’\r\n]+’"""
+_PATH_TOKENS = re.compile(
+    rf"(?P<quote>{_QUOTED})|"
+    rf"(?P<url>(?!file://)[a-z][a-z0-9+.-]*://[^\s<>（）()]+)|"
+    rf"(?P<rooted>(?:(?<![\w/\\]){_ROOT}|(?<![a-z0-9/\\])(?:{_URI_ROOT}|[a-z]:[/\\]))"
+    rf"(?:(?:{_PATH_CHAR}+[/\\])*{_PATH_CHAR}+?{_IMAGE_SUFFIX}(?![a-z0-9._-])"
+    rf"|(?:{_NAME}[/\\])*{_NAME}))|"
+    rf"(?P<relative>(?<![\w/\\]){_RELATIVE_IMAGE}(?![a-z0-9._-]))",
+    re.I,
+)
+_REFERENCE_WORD = (
+    r"(?<![a-z])(?:参考(?:帧|图|画面)?|详见|见|对应帧|关键帧|"
+    r"首帧|起幅|起始帧|起始画面|尾帧|落幅|结束帧|结束画面|"
+    r"reference(?:\s*frame)?|ref|see|(?:opening|ending)(?:\s*frame)?|"
+    r"(?:first|last|start|end)\s*frame|frame)(?![a-z])"
+)
+_REF_LABEL = re.compile(_REFERENCE_WORD, re.I)
+_REF_PUNCT = " \t\r\n`\"'“”‘’<>:：,，.。;；!！?？-—_|()（）[]【】{}"
+_REF_GROUP = rf"[（(【\[]\s*{_REFERENCE_WORD}\s*[）)】\]]"
+_PATH_MARK = "\x00"
+_REMOVED_GROUP = re.compile(
+    rf"[（(【\[]\s*(?:{_REFERENCE_WORD}\s*[:：]?\s*)?{_PATH_MARK}"
+    rf"\s*(?:{_REFERENCE_WORD})?\s*[）)】\]]",
+    re.I,
+)
+_REMOVED_CLAUSE = re.compile(
+    rf"(?:[,，;；]\s*)?(?:{_REFERENCE_WORD}\s*[:：]?\s*)?{_PATH_MARK}(?:\s*{_REF_GROUP})?",
+    re.I,
+)
+
+
+def _unwrap_quotes(text: str) -> str:
+    text = text.strip()
+    if len(text) > 1 and _QUOTE_PAIRS.get(text[0]) == text[-1]:
+        return text[1:-1].strip()
+    return text
+
+
+def _path_key(value: str) -> tuple[str, bool, bool]:
+    """Normalize a reference lexically in its own path syntax."""
+    if value.lower().startswith("file://"):
+        try:
+            uri = urlsplit(value)
+        except ValueError:
+            return value, False, True
+        value = unquote(uri.path)
+        if uri.netloc and uri.netloc.lower() != "localhost":
+            value = f"//{unquote(uri.netloc)}{value}"
+        elif re.match(r"^/[a-z]:/", value, re.I):
+            value = value[1:]
+    windows = bool(_WINDOWS_ROOT.match(value))
+    rooted = windows or value.startswith(("/", "~"))
+    normalized = posixpath.normpath(value.replace("\\", "/"))
+    return (normalized.casefold() if windows else normalized), windows, rooted
+
+
+def looks_like_file_path(text: str) -> bool:
+    value = _unwrap_quotes(text)
+    if re.match(_ROOT, value, re.I):
+        return True
+    if value != text.strip() and _FILE_IMAGE.fullmatch(value):
+        return True
+    return bool(_BARE_IMAGE.fullmatch(value) or re.fullmatch(_RELATIVE_IMAGE, value, re.I))
+
+
+@dataclass(frozen=True)
+class EvidenceCaption:
+    identifier: str
+    path: str
+    windows: bool
+    caption: str
+
+
+def build_evidence_caption_map(data: dict) -> dict[str, list[EvidenceCaption]]:
+    """Index captions by shot, retaining evidence IDs and paths for legacy references."""
+    by_shot: dict[str, list[EvidenceCaption]] = {}
+    for item in data.get("visual_evidence", []):
+        path = _unwrap_quotes(str(item.get("path") or ""))
+        normalized, windows, _ = _path_key(path) if path else ("", False, False)
+        shot_id = item.get("shot_id") or ""
+        caption = next((clean for caption in (item.get("caption_zh"), item.get("caption_en"))
+                        if (clean := resolve_frame_description(caption))), "")
+        by_shot.setdefault(shot_id, []).append(
+            EvidenceCaption(item.get("id") or "", normalized, windows, caption)
+        )
+    return by_shot
+
+
+def _matching_evidence(reference: str, entries: list[EvidenceCaption]) -> EvidenceCaption | None:
+    ids = [item for item in entries if item.identifier == reference]
+    if ids:
+        return ids[0] if len(ids) == 1 else None
+
+    path, windows, rooted = _path_key(reference)
+    exact, suffix = [], []
+    for item in entries:
+        if not item.path:
+            continue
+        key = path.casefold() if item.windows else path
+        if item.path == key and (not rooted or windows == item.windows):
+            exact.append(item)
+        elif not rooted and item.path.endswith(f"/{key}"):
+            suffix.append(item)
+    matches = exact or suffix
+    return matches[0] if len(matches) == 1 else None
+
+
+def _frame_text_and_references(value: object, entries: list[EvidenceCaption]) -> tuple[str, list[str]]:
+    """Separate standalone references from prose and remove path annotations from prose."""
+    text = str(value or "").strip()
+    if not text:
+        return "", []
+    bare = _unwrap_quotes(text)
+    if re.fullmatch(r"E\d{2,}", bare) or any(item.identifier == bare for item in entries):
+        return "", [bare]
+
+    parts, references = [], []
+    cursor = 0
+    for token in _path_matches(text):
+        start, end, reference = token
+        parts.extend((text[cursor:start], _PATH_MARK))
+        references.append(reference)
+        cursor = end
+    if not references:
+        return ("", [bare]) if looks_like_file_path(text) else (text, [])
+
+    parts.append(text[cursor:])
+    remainder = "".join(parts)
+    shell = _REF_LABEL.sub("", remainder).replace(_PATH_MARK, "").strip(_REF_PUNCT)
+    if not shell:
+        return "", references
+
+    remainder = _REMOVED_GROUP.sub("", remainder)
+    remainder = _REMOVED_CLAUSE.sub("", remainder)
+    return remainder.strip(" \t,，;；:："), []
+
+
+def _path_matches(text: str):
+    for token in _PATH_TOKENS.finditer(text):
+        if token.lastgroup == "url":
+            continue
+        value = token.group()
+        if token.lastgroup == "quote" and not looks_like_file_path(value):
+            # Quotes can contain ordinary prose with an embedded path.
+            for match in _PATH_TOKENS.finditer(value[1:-1]):
+                if match.lastgroup in {"rooted", "relative"}:
+                    yield token.start() + 1 + match.start(), token.start() + 1 + match.end(), match.group()
+            continue
+        yield token.start(), token.end(), _unwrap_quotes(value)
+
+
+def resolve_frame_description(
+    value: object, captions: dict[str, list[EvidenceCaption]] | None = None, *, shot_id: str | None = None,
+) -> str:
+    """Resolve an evidence reference or retain the cleaned frame description."""
+    by_shot = captions or {}
+    all_entries = [item for group in by_shot.values() for item in group]
+    entries = all_entries if shot_id is None else by_shot.get(shot_id, [])
+    prose, references = _frame_text_and_references(value, all_entries)
+    if prose:
+        return prose
+    resolved = [_matching_evidence(ref, entries) for ref in references]
+    return "；".join(dict.fromkeys(item.caption for item in resolved if item and item.caption))
 
 
 def sha256_text(value: str) -> str:
@@ -73,10 +250,12 @@ def negative_text(negative: dict) -> str:
     return "；".join(blocks)
 
 
-def shot_sentence(shot: dict, mode: str = "t2v") -> str:
+def shot_sentence(shot: dict, mode: str = "t2v", captions: dict[str, list[EvidenceCaption]] | None = None) -> str:
     time_range = f"{float(shot['start']):.2f}-{float(shot['end']):.2f}秒"
     camera_desc = compact([shot.get("camera_motion"), shot.get("camera_speed")], "，")
     audio_desc = compact([shot.get("speech_function"), shot.get("sound_and_music")], "，")
+    opening_desc = resolve_frame_description(shot.get("opening_frame"), captions, shot_id=shot.get("id"))
+    ending_desc = resolve_frame_description(shot.get("ending_frame"), captions, shot_id=shot.get("id"))
 
     if mode == "i2v":
         framing = compact([shot.get("shot_size"), shot.get("camera_angle")], "，")
@@ -86,7 +265,7 @@ def shot_sentence(shot: dict, mode: str = "t2v") -> str:
             labeled("表情变化", shot.get("expression_change")),
             labeled("运镜", camera_desc),
             labeled("光线变化", shot.get("lighting_change")),
-            labeled("收尾状态", shot.get("ending_frame")),
+            labeled("收尾状态", ending_desc),
             labeled("声音", audio_desc),
             labeled("转场", shot.get("transition_out")),
         ])
@@ -95,13 +274,13 @@ def shot_sentence(shot: dict, mode: str = "t2v") -> str:
 
     if mode == "flf2v":
         progression = compact([
-            labeled("起幅衔接", shot.get("opening_frame")),
+            labeled("起幅衔接", opening_desc),
             labeled("过程动作", shot.get("subject_action")),
             labeled("运动路径", shot.get("motion_trajectory")),
             labeled("表情过渡", shot.get("expression_change")),
             labeled("运镜轨迹", camera_desc),
             labeled("光线过渡", shot.get("lighting_change")),
-            labeled("落幅目标", shot.get("ending_frame")),
+            labeled("落幅目标", ending_desc),
             labeled("声音", audio_desc),
             labeled("转场", shot.get("transition_out")),
         ])
@@ -113,13 +292,13 @@ def shot_sentence(shot: dict, mode: str = "t2v") -> str:
         shot.get("composition"), shot.get("depth_of_field"),
     ], "，")
     progression = compact([
-        labeled("起始画面", shot.get("opening_frame")),
+        labeled("起始画面", opening_desc),
         labeled("主体动作", shot.get("subject_action")),
         labeled("运动轨迹", shot.get("motion_trajectory")),
         labeled("表情变化", shot.get("expression_change")),
         labeled("运镜", camera_desc),
         labeled("光线变化", shot.get("lighting_change")),
-        labeled("结束画面", shot.get("ending_frame")),
+        labeled("结束画面", ending_desc),
         labeled("声音", audio_desc),
         labeled("衔接", shot.get("transition_out")),
     ])
@@ -127,7 +306,9 @@ def shot_sentence(shot: dict, mode: str = "t2v") -> str:
     return f"[{shot.get('id')}｜{time_range}] {body}。" if body else f"[{shot.get('id')}｜{time_range}]"
 
 
-def compile_chinese_positive(data: dict, mode: str = "t2v") -> str:
+def compile_chinese_positive(
+    data: dict, mode: str = "t2v", *, captions: dict[str, list[EvidenceCaption]] | None = None,
+) -> str:
     # Honor fluent agent-authored Chinese prose when explicitly provided.
     authored = data.get("chinese_prompt")
     if isinstance(authored, dict):
@@ -141,7 +322,9 @@ def compile_chinese_positive(data: dict, mode: str = "t2v") -> str:
     global_data = data["global"]
     lighting = global_data.get("lighting", {})
     duration = float(source["duration_seconds"])
-    shots = "\n".join(shot_sentence(shot, mode=mode) for shot in data["shots"])
+    if captions is None:
+        captions = build_evidence_caption_map(data)
+    shots = "\n".join(shot_sentence(shot, mode=mode, captions=captions) for shot in data["shots"])
 
     if mode == "i2v":
         header = f"基于参考首帧生成约 {duration:.2f} 秒的动态视频，保持首帧的主体外观、服装与场景结构不变，重点驱动以下动作与运镜："
@@ -287,13 +470,17 @@ def compile_visual_evidence(data: dict, output_dir: Path) -> list[dict]:
     return records
 
 
-def export_keyframes(data: dict, visual_evidence: list[dict], output_dir: Path, mode: str) -> list[dict]:
+def export_keyframes(
+    data: dict, visual_evidence: list[dict], output_dir: Path, mode: str,
+    captions: dict[str, list[EvidenceCaption]],
+) -> list[dict]:
     """Export per-shot first/last keyframe assets for I2V / FLF2V conditioning workflows."""
     if mode not in {"i2v", "flf2v"}:
         return []
     keyframes_dir = output_dir / "keyframes"
     keyframes_dir.mkdir(exist_ok=True)
     by_shot: dict[str, list[dict]] = {}
+    by_id = {item["id"]: item for item in visual_evidence}
     for item in visual_evidence:
         by_shot.setdefault(item["shot_id"], []).append(item)
 
@@ -303,22 +490,32 @@ def export_keyframes(data: dict, visual_evidence: list[dict], output_dir: Path, 
         frames = sorted(by_shot.get(shot_id, []), key=lambda x: x["timestamp"])
         if not frames:
             continue
-        first_src = Path(frames[0]["path"])
+        entries = captions.get(shot_id, [])
+
+        def explicit_frame(field: str) -> dict | None:
+            _, refs = _frame_text_and_references(shot.get(field), entries)
+            if len(refs) == 1 and (match := _matching_evidence(refs[0], entries)):
+                return by_id[match.identifier]
+            return None
+
+        first = explicit_frame("opening_frame") or frames[0]
+        last = explicit_frame("ending_frame") or frames[-1]
+        first_src = Path(first["path"])
         first_dst = (keyframes_dir / f"{shot_id}_first{first_src.suffix}").resolve()
         shutil.copy2(first_src, first_dst)
         entry: dict = {
             "shot_id": shot_id,
             "first_frame": str(first_dst),
-            "first_timestamp": frames[0]["timestamp"],
+            "first_timestamp": first["timestamp"],
             "first_sha256": sha256_file(first_dst),
         }
         if mode == "flf2v":
-            last_src = Path(frames[-1]["path"])
+            last_src = Path(last["path"])
             last_dst = (keyframes_dir / f"{shot_id}_last{last_src.suffix}").resolve()
             shutil.copy2(last_src, last_dst)
             entry.update({
                 "last_frame": str(last_dst),
-                "last_timestamp": frames[-1]["timestamp"],
+                "last_timestamp": last["timestamp"],
                 "last_sha256": sha256_file(last_dst),
             })
         exported.append(entry)
@@ -347,14 +544,15 @@ def main() -> int:
     if output_dir.exists() and any(output_dir.iterdir()) and not args.overwrite:
         parser.error(f"output directory is not empty: {output_dir}; use --overwrite deliberately")
     output_dir.mkdir(parents=True, exist_ok=True)
+    captions = build_evidence_caption_map(data)
     visual_evidence = compile_visual_evidence(data, output_dir)
-    keyframes = export_keyframes(data, visual_evidence, output_dir, mode)
+    keyframes = export_keyframes(data, visual_evidence, output_dir, mode, captions)
 
     profile_path = Path(__file__).resolve().parent.parent / "references" / "model_profiles.json"
     profiles = json.loads(profile_path.read_text(encoding="utf-8"))
     profile = profiles[args.target]
 
-    chinese_positive = compile_chinese_positive(data, mode=mode)
+    chinese_positive = compile_chinese_positive(data, mode=mode, captions=captions)
     chinese_negative_raw = negative_text(data["negative_constraints"]).strip()
     chinese_negative = (chinese_negative_raw + "\n") if chinese_negative_raw else ""
 
